@@ -16,12 +16,17 @@
 #        AI_FOLDER_ID=b1g...   — ID каталога (если AI_MODEL без «gpt://»)
 #        AI_BASE_URL=https://ai.api.cloud.yandex.net/v1
 #
-#   Общие: LLM_TIMEOUT=60 — секунды на запрос модели; LLM_MAX_TOKENS=800 — размер ответа.
+#   Общие: LLM_TIMEOUT=60 — секунды на запрос модели; LLM_MAX_TOKENS=2000 — размер ответа
+#   (для R1-моделей берите с запасом: рассуждение тратит токены наравне с ответом).
+#   Своя нейронка у каждого игрока: в арене задайте LLM_MODELS — "auto" (все модели,
+#   загруженные в LM Studio, раздаются игрокам по кругу) или перечисление "модель1,модель2".
+#   Для юзер-бота — LLM_MODEL=имя-модели (перекрывает AI_MODEL).
+#   Свой характер у каждого: LLM_PERSONAS="пер1|пер2|..." или "off" (по умолчанию —
+#   стандартные характеры из DEFAULT_PERSONAS раздаются по кругу в арене).
 #   Проверка связи: python3 llm_brain.py --test
 #
 # Файл знаний: lessons/lessons.json рядом со скриптом (конспект наблюдателя Арсения).
 # Диагностика: lessons/raw/llm_decisions.log — каждое решение модели или откат на эвристики.
-#             lessons/raw/llm_raw.log — ПОЛНЫЕ сырые ответы модели, включая рассуждения.
 
 import asyncio
 import json
@@ -36,10 +41,11 @@ from mafia_player import Brain
 AI_PROVIDER = os.environ.get("AI_PROVIDER", "").lower()
 BASE_URL = os.environ.get("AI_BASE_URL", "").rstrip("/")
 API_KEY = os.environ.get("AI_API_KEY", "")
-RAW_MODEL = os.environ.get("AI_MODEL", "")
+RAW_MODEL = os.environ.get("LLM_MODEL") or os.environ.get("AI_MODEL", "")
+# LLM_MODEL — модель одного конкретного игрока/бота (перекрывает AI_MODEL).
 FOLDER = os.environ.get("AI_FOLDER_ID", "")
 LLM_TIMEOUT = int(os.environ.get("LLM_TIMEOUT", "60"))
-LLM_MAX_TOKENS = int(os.environ.get("LLM_MAX_TOKENS", "800"))
+LLM_MAX_TOKENS = int(os.environ.get("LLM_MAX_TOKENS", "2000"))
 LESSONS_LIMIT = int(os.environ.get("LLM_LESSONS_LIMIT", "8"))
 
 if not AI_PROVIDER:
@@ -66,6 +72,18 @@ SYSTEM_PROMPT = (
 
 KIND_ORDER = {"rule": 0, "lesson": 1, "pattern": 2, "mistake": 3}
 
+# Характеры по умолчанию: в арене раздаются игрокам по кругу, если LLM_PERSONAS не задан.
+DEFAULT_PERSONAS = [
+    "Твой характер: вспыльчивый. Ты быстро подозреваешь, торопишься с выводами, любишь давить на остальных.",
+    "Твой характер: осторожный. Сначала проверяешь, потом голосуешь; без улик против игрока не голосуешь.",
+    "Твой характер: аналитик. Считаешь голоса и тайминги, опираешься только на факты и проверки.",
+    "Твой характер: шумный болтун. Любишь громкие обвинения, доверяешь самым говорливым.",
+    "Твой характер: молчун. Говоришь мало и по делу, бережёшь голоса, не суетишься.",
+    "Твой характер: хитрец. Любишь сеять сомнения, иногда меняешь мнение, играешь на чужих эмоциях.",
+    "Твой характер: справедливый судья. Взвешиваешь аргументы обеих сторон, ценишь логичное поведение.",
+    "Твой характер: новичок. Сомневаешься в себе и прислушиваешься к мнению большинства.",
+]
+
 
 def load_lessons(path=LESSONS_PATH, limit=LESSONS_LIMIT):
     """Читает конспект наблюдателя. Отсутствие файла — не ошибка, играем без опыта."""
@@ -85,34 +103,45 @@ def lessons_text(items):
     return "\n".join(f"- {it['text']}" for it in items)
 
 
-def autodetect_model():
-    """Первая загруженная модель из LM Studio (GET /v1/models). Пусто — сервер не запущен."""
+def available_models():
+    """Все модели LM Studio (GET /v1/models). Пусто — сервер не запущен."""
     try:
         with urllib.request.urlopen(BASE_URL + "/models", timeout=5) as resp:
             data = json.loads(resp.read().decode("utf-8"))
-        models = [m.get("id") for m in data.get("data", []) if m.get("id")]
-        return models[0] if models else ""
+        return [m.get("id") for m in data.get("data", []) if m.get("id")]
     except Exception:
-        return ""
+        return []
+
+
+def autodetect_model():
+    """Первая загруженная модель из LM Studio (GET /v1/models). Пусто — сервер не запущен."""
+    models = available_models()
+    return models[0] if models else ""
 
 
 class LLMBrain(Brain):
-    """LLM-мозг: тот же интерфейс decide_*, но решения принимает модель."""
+    """LLM-мозг: тот же интерфейс decide_*, но решения принимает модель.
 
-    def __init__(self, state):
+    Можно дать каждому игроку свою модель (model=...) и свой характер (persona=...).
+    tag — подпись мозга в логах (например, имя игрока)."""
+
+    def __init__(self, state, model=None, persona="", tag=""):
         super().__init__(state)
+        self.persona = persona or ""   # свой характер игрока (в system prompt)
+        self.tag = tag                 # подпись в логах: чей именно это мозг
         self.lessons = load_lessons()
         self.lm_model = ""
         if IS_LMSTUDIO:
-            self.lm_model = RAW_MODEL or autodetect_model()
+            self.lm_model = model or RAW_MODEL or autodetect_model()
             self.llm_ok = bool(self.lm_model)
+            who = f" [{self.tag}]" if self.tag else ""
             if self.llm_ok:
-                print(f"[llm_brain] Провайдер: LM Studio ({BASE_URL}), модель: {self.lm_model}")
+                print(f"[llm_brain{who}] Провайдер: LM Studio ({BASE_URL}), модель: {self.lm_model}")
         else:
             self.llm_ok = bool(API_KEY and RAW_MODEL)
         if not self.llm_ok:
             if IS_LMSTUDIO:
-                print("[llm_brain] Модель не найдена — запусти сервер в LM Studio (вкладка Local Server) и повтори.")
+                print(f"[llm_brain{(' ' + self.tag) if self.tag else ''}] Модель не найдена — запусти сервер в LM Studio (вкладка Local Server) и повтори.")
             else:
                 print("[llm_brain] Нет AI_API_KEY/AI_MODEL — работаем эвристиками.")
 
@@ -122,6 +151,11 @@ class LLMBrain(Brain):
         if IS_LMSTUDIO:
             return self.lm_model or RAW_MODEL or "local-model"
         return RAW_MODEL if RAW_MODEL.startswith("gpt://") else f"gpt://{FOLDER}/{RAW_MODEL}"
+
+    def _system_prompt(self):
+        if self.persona:
+            return f"{SYSTEM_PROMPT}\n{self.persona}"
+        return SYSTEM_PROMPT
 
     def _brief(self):
         s = self.state
@@ -147,9 +181,10 @@ class LLMBrain(Brain):
     def _log(self, action, target, note):
         try:
             os.makedirs(os.path.dirname(DECISIONS_LOG), exist_ok=True)
+            who = f"[{self.tag}] " if self.tag else ""
             with open(DECISIONS_LOG, "a", encoding="utf-8") as f:
                 stamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-                f.write(f"[{stamp}] {action}: {target} — {note}\n")
+                f.write(f"[{stamp}] {who}{action}: {target} — {note}\n")
         except OSError:
             pass
 
@@ -157,9 +192,10 @@ class LLMBrain(Brain):
         """Полный сырой ответ модели (со всем рассуждением) — можно почитать в файле."""
         try:
             os.makedirs(os.path.dirname(RAW_LOG), exist_ok=True)
+            who = f" {self.tag}" if self.tag else ""
             with open(RAW_LOG, "a", encoding="utf-8") as f:
                 stamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-                f.write(f"\n===== [{stamp}] {action} =====\n{reply or ''}\n")
+                f.write(f"\n===== [{stamp}]{who} {action} =====\n{reply or ''}\n")
         except OSError:
             pass
 
@@ -167,7 +203,7 @@ class LLMBrain(Brain):
         """Блокирующий запрос к API (выполняется в отдельном потоке)."""
         body = json.dumps({
             "model": self._model(),
-            "messages": [{"role": "system", "content": SYSTEM_PROMPT},
+            "messages": [{"role": "system", "content": self._system_prompt()},
                          {"role": "user", "content": prompt}],
             "temperature": 0.3,
             "max_tokens": LLM_MAX_TOKENS,
@@ -215,8 +251,8 @@ class LLMBrain(Brain):
         if not (reply or "").strip():
             self._log(action, "—", "пустой ответ — вероятно, рассуждение съело лимит токенов; подними LLM_MAX_TOKENS")
             return None
-        # У рассуждающих моделей (DeepSeek-R1 и т.п.) ответ идёт после закрывающего
-        # think-тега; сначала отбрасываем рассуждение, потом ищем JSON.
+        # У рассуждающих моделей (DeepSeek-R1 и т.п.) ответ идёт после тега
+        # 乒乓… — сначала отбрасываем рассуждение, потом ищем JSON.
         clean = re.sub(r"<think.*?</think.*?>", "", reply, flags=re.S)
         m = re.search(r"\{.*\}", clean, re.S) or re.search(r"\{.*\}", reply, re.S)
         if not m:
