@@ -213,7 +213,7 @@ def week_top(board: dict, week: str) -> list[tuple[int, str, int]]:
     """Топ игроков недели: [(user_id, name, победы)] по убыванию."""
     result = []
     for uid, entry in board.items():
-        n = entry.get("wins", {}).get(week)
+        n = entry.get("wins", {}).get(week, 0)
         if n > 0:
             result.append((int(uid), entry.get("name", f"user{uid}"), n))
     result.sort(key=lambda x: (-x[2], x[1].lower()))
@@ -669,28 +669,10 @@ async def resolve_day(bot: Bot, game: Game):
     top = max(counts.values())
     leaders = [uid for uid, c in counts.items() if c == top]
     if len(leaders) > 1:
-        # Решающий голос Дона при ничьей (если Дон жив и не заглушен)
-        don = next((p for p in game.by_role(ROLE_DON)
-                    if p.alive and p.user_id != game.mistress_target), None)
-        if don:
-            game.pending_tie = leaders
-            await bot.send_message(game.chat_id, "🌆 Голоса разделились — решающий голос у Дона.")
-            try:
-                await bot.send_message(
-                    don.user_id,
-                    "⚖ Решающий голос: выбери, кого изгоняем (бездействовать нельзя).",
-                    reply_markup=InlineKeyboardMarkup(
-                        inline_keyboard=[
-                            [InlineKeyboardButton(text=game.players[uid].name, callback_data=f"tiebreak:{uid}")]
-                            for uid in leaders
-                        ]
-                    ),
-                )
-            except Exception:
-                log.warning("Не удалось отправить решающий голос Дону %s", don.name)
-        else:
-            await bot.send_message(game.chat_id, "🌆 Голоса разделились — сегодня город никого не казнил.")
-            await lynch_and_night(bot, game, None)
+        # Ничья — город никого не казнит. Решающее слово у Дона остаётся
+        # только ночью, при выборе жертвы (без дневного тибрейка).
+        await bot.send_message(game.chat_id, "🌆 Голоса разделились — сегодня город никого не казнил.")
+        await lynch_and_night(bot, game, None)
         return
     lynched = game.players.get(leaders[0])
     if lynched and game.advocate_target == lynched.user_id:
