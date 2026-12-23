@@ -21,6 +21,7 @@
 #
 # Файл знаний: lessons/lessons.json рядом со скриптом (конспект наблюдателя Арсения).
 # Диагностика: lessons/raw/llm_decisions.log — каждое решение модели или откат на эвристики.
+#             lessons/raw/llm_raw.log — ПОЛНЫЕ сырые ответы модели, включая рассуждения.
 
 import asyncio
 import json
@@ -53,6 +54,7 @@ if not BASE_URL:
 ROOT = os.path.dirname(os.path.abspath(__file__))
 LESSONS_PATH = os.path.join(ROOT, "lessons", "lessons.json")
 DECISIONS_LOG = os.path.join(ROOT, "lessons", "raw", "llm_decisions.log")
+RAW_LOG = os.path.join(ROOT, "lessons", "raw", "llm_raw.log")
 
 SYSTEM_PROMPT = (
     "Ты — игрок в социальную игру «Мафия» (настольная игра в мессенджере; исключение "
@@ -151,6 +153,16 @@ class LLMBrain(Brain):
         except OSError:
             pass
 
+    def _raw_log(self, action, reply):
+        """Полный сырой ответ модели (со всем рассуждением) — можно почитать в файле."""
+        try:
+            os.makedirs(os.path.dirname(RAW_LOG), exist_ok=True)
+            with open(RAW_LOG, "a", encoding="utf-8") as f:
+                stamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                f.write(f"\n===== [{stamp}] {action} =====\n{reply or ''}\n")
+        except OSError:
+            pass
+
     def _ask_sync(self, prompt):
         """Блокирующий запрос к API (выполняется в отдельном потоке)."""
         body = json.dumps({
@@ -199,6 +211,7 @@ class LLMBrain(Brain):
         except Exception as e:
             self._log(action, "—", f"LLM недоступна: {e}")
             return None
+        self._raw_log(action, reply)
         if not (reply or "").strip():
             self._log(action, "—", "пустой ответ — вероятно, рассуждение съело лимит токенов; подними LLM_MAX_TOKENS")
             return None
