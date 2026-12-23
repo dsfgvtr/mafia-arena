@@ -103,12 +103,19 @@ def lessons_text(items):
     return "\n".join(f"- {it['text']}" for it in items)
 
 
+# Нечатовые модели LM Studio (эмбеддинги, реранкеры и т.п.) — они не отвечают
+# на chat/completions, в раздачу игрокам их включать нельзя.
+NOT_CHAT = ("embed", "rerank", "clip", "whisper")
+
+
 def available_models():
-    """Все модели LM Studio (GET /v1/models). Пусто — сервер не запущен."""
+    """Чат-модели LM Studio (GET /v1/models); эмбеддинги и прочие нечатовые отфильтрованы.
+    Пусто — сервер не запущен."""
     try:
         with urllib.request.urlopen(BASE_URL + "/models", timeout=5) as resp:
             data = json.loads(resp.read().decode("utf-8"))
-        return [m.get("id") for m in data.get("data", []) if m.get("id")]
+        ids = [m.get("id") for m in data.get("data", []) if m.get("id")]
+        return [mid for mid in ids if not any(s in mid.lower() for s in NOT_CHAT)]
     except Exception:
         return []
 
