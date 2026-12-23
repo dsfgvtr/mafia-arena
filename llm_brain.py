@@ -183,7 +183,8 @@ class LLMBrain(Brain):
             f"Накопленный опыт:\n{lessons_text(self.lessons)}\n\n"
             f"Задание: {action}.\n"
             f"Варианты (выбери ровно одно имя из списка): {', '.join(candidates)}\n"
-            'Ответ строго JSON: {"target": "<имя из списка>", "comment": "<одна фраза про твою логику>"}'
+            'Ответ строго JSON: {"target": "<имя из списка>", "comment": "<одна фраза про твою логику>"}\n'
+            "Сразу пиши JSON, без рассуждений и вступлений."
         )
         try:
             loop = asyncio.get_running_loop()
@@ -191,14 +192,17 @@ class LLMBrain(Brain):
         except Exception as e:
             self._log(action, "—", f"LLM недоступна: {e}")
             return None
-        m = re.search(r"\{.*\}", reply, re.S)
+        # У рассуждающих моделей (DeepSeek-R1 и т.п.) ответ идёт после закрывающего
+        # think-тега; сначала отбрасываем рассуждение, потом ищем JSON.
+        clean = re.sub(r"<think.*?</think.*?>", "", reply, flags=re.S)
+        m = re.search(r"\{.*\}", clean, re.S) or re.search(r"\{.*\}", reply, re.S)
         if not m:
-            self._log(action, "—", "ответ не JSON")
+            self._log(action, "—", f"ответ не JSON: {(reply or '')[:160]!r}")
             return None
         try:
             data = json.loads(m.group(0))
         except json.JSONDecodeError:
-            self._log(action, "—", "JSON не разобран")
+            self._log(action, "—", f"JSON не разобран: {(reply or '')[:160]!r}")
             return None
         target = (data.get("target") or "").strip()
         if target not in candidates:
@@ -275,6 +279,7 @@ def _selftest():
         print(f"Проверка связи: ОК. Модель {brain._model()} выбрала: {res}")
         return 0
     print("Проверка связи: FAIL — смотри lessons/raw/llm_decisions.log")
+    print("(в последней строке теперь видно, что именно ответила модель)")
     return 1
 
 
