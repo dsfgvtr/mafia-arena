@@ -8,7 +8,7 @@ aiogram и telethon подменяются заглушками, токены и
 
 Запуск:
     python3 arena_local.py [игроков=9] [партий=30] [--verbose] [--watch]
-    --watch: режиссёрский режим — в консоли видны ночные действия и голоса.
+    --watch: режиссёрский режим — ночные действия, реплики и голоса в консоли.
 """
 import asyncio
 import os
@@ -191,6 +191,7 @@ class LocalPlayer:
             except Exception as e:
                 print(f"LLM-мозг недоступен ({e}), работаем эвристиками")
         self.rng = random.Random(f"{seed}:{uid}")
+        self.talk_rng = random.Random(f"talk:{seed}:{uid}")  # отдельный: реплики не меняют ход игры
         self.cursor = 0        # сколько сообщений группы обработано
         self.last_check_name = None
 
@@ -199,6 +200,30 @@ class LocalPlayer:
         но рандом-голосование вне крита по-прежнему запрещено."""
         self.state.accusations = {n: round(self.rng.uniform(0, 0.5), 3) for n in self.state.alive}
         self.state.activity = {n: round(self.rng.uniform(1.0, 2.0), 3) for n in self.state.alive}
+
+    def talk_line(self):
+        """Короткая реплика для обсуждения (только печать в --watch, на голоса не влияет)."""
+        st = self.state
+        for n in st.known_killers:
+            if n in st.alive and n != self.name:
+                return f"{n}, я знаю, кто убивал ночью. Голосуем!"
+        for n, r in st.check_result_known.items():
+            if n in st.alive:
+                if r == "мафиози":
+                    return f"Я проверял {n} — он мафия! Голосуем за него."
+                return f"Я проверял {n} — он чистый, не трогаем его."
+        sus = [n for n in st.alive if n != self.name]
+        if not sus:
+            return None
+        top = max(sus, key=lambda n: st.accusations.get(n, 0))
+        variants = [
+            f"Подозрительно тихо ведёт себя {top}.",
+            f"Что-то мне не нравится в {top} — голосую против.",
+            f"{top}, объяснись, зачем ты так молчал?",
+            f"Я бы изгнал {top}. Кто за?",
+            "Я мирный, честное слово. Не палите по своим.",
+        ]
+        return self.talk_rng.choice(variants)
 
 
 def find_by_name(game, name):
@@ -363,6 +388,15 @@ async def run_day(bot, game, players: dict, hub: Hub):
             pl.seed_day()
 
     muted = game.mistress_target
+    # Обсуждение: короткие реплики игроков (печатаем только в --watch)
+    if WATCH:
+        for p in game.alive():
+            if p.user_id == muted:
+                continue
+            line = players[p.user_id].talk_line()
+            if line:
+                print(f"  [день] {p.name}: {line}")
+
     for p in game.alive():
         if p.user_id == muted:
             continue  # заглушенные не голосуют (и день из-за этого не зависает)
@@ -386,19 +420,6 @@ async def run_day(bot, game, players: dict, hub: Hub):
         if game.phase != "day":
             return
 
-    if game.phase == "day" and game.pending_tie:
-        game.events["tiebreaks"] += 1
-        don = next((p for p in game.by_role(M.ROLE_DON)
-                    if p.alive and p.user_id != game.mistress_target), None)
-        if don:
-            pl = players[don.user_id]
-            cands = [game.players[u].name for u in game.pending_tie]
-            choice = await pl.brain.decide_tiebreak(don.name, cands)
-            tgt = find_by_name(game, choice) if choice else None
-            if tgt:
-                if WATCH:
-                    print(f"  [день] решающий голос Дона → {tgt.name}")
-                await M.on_tiebreak(FakeCall(don.user_id, f"tiebreak:{tgt.user_id}"))
     sync_group(game, players, hub)
 
 
@@ -468,6 +489,8 @@ async def play_game(seed: int, n: int, watch=False):
         1 for dms in hub.dms.values() for text, _ in dms if "Атака не удалась" in text
     )
     game.events["lucky_saves"] += lucky_saves
+    # Дни, когда город никого не изгнал (ничья или пустое голосование)
+    game.events["tiebreaks"] = sum(1 for text, _ in hub.group if "никого не казнил" in text)
     return winner, days, hub, game.events
 
 
@@ -515,7 +538,7 @@ def main():
         print(f"Не доиграно (зависло): {stats['timeout']} — это баг, разберись!")
     print(f"Средняя длина: {sum(days_list) / len(days_list):.1f} циклов")
     print(f"Механики за партии: заглушений {events['mutes']}, выстрелов комиссара {events['com_shots']}, "
-          f"ничьих с решающим голосом {events['tiebreaks']}, спасений Счастливчика {events['lucky_saves']}")
+          f"дней с ничьёй (никого не изгнали) {events['tiebreaks']}, спасений Счастливчика {events['lucky_saves']}")
     return 0 if not stats["timeout"] else 1
 
 
