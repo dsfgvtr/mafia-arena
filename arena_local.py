@@ -8,6 +8,7 @@ aiogram и telethon подменяются заглушками, токены и
 
 Запуск:
     python3 arena_local.py [игроков=9] [партий=30] [--verbose] [--watch]
+    --watch: режиссёрский режим — в консоли видны ночные действия и голоса.
 """
 import asyncio
 import os
@@ -15,6 +16,12 @@ import random
 import re
 import sys
 import types
+
+
+# Режиссёрский режим (--watch): показывать в консоли ночные действия и голоса.
+WATCH = False
+ACT_RU = {"kill": "убийство", "mkill": "убийство", "heal": "лечение", "mute": "заглушение",
+          "visit": "визит", "protect": "защита", "check": "проверка", "shoot": "выстрел"}
 
 
 # ---------------- Заглушки aiogram и telethon (модули без реальных пакетов) ----------------
@@ -315,6 +322,9 @@ async def run_night(bot, game, players: dict, hub: Hub):
                 target = await pick_target(game, actor, "check", pl)
         else:
             target = await pick_target(game, actor, action, pl)
+        if WATCH and target is not None:
+            tn = game.players.get(target)
+            print(f"  [ночь] {actor.name}: {ACT_RU.get(action, action)} → {tn.name if tn else '?'}")
         if target is None:
             continue
         call = FakeCall(actor.user_id, f"act:{action}:{target}")
@@ -370,6 +380,8 @@ async def run_day(bot, game, players: dict, hub: Hub):
         if not tgt or not tgt.alive:
             continue
         call = FakeCall(p.user_id, f"vote:{tgt.user_id}")
+        if WATCH:
+            print(f"  [день] голос: {me} → {tgt.name}")
         await M.on_vote(call)
         if game.phase != "day":
             return
@@ -384,6 +396,8 @@ async def run_day(bot, game, players: dict, hub: Hub):
             choice = await pl.brain.decide_tiebreak(don.name, cands)
             tgt = find_by_name(game, choice) if choice else None
             if tgt:
+                if WATCH:
+                    print(f"  [день] решающий голос Дона → {tgt.name}")
                 await M.on_tiebreak(FakeCall(don.user_id, f"tiebreak:{tgt.user_id}"))
     sync_group(game, players, hub)
 
@@ -472,6 +486,8 @@ def main():
     args = [a for a in sys.argv[1:]]
     verbose = "--verbose" in args
     watch = "--watch" in args
+    global WATCH
+    WATCH = watch
     args = [a for a in args if not a.startswith("--")]
     n = int(args[0]) if args else 9
     games_n = int(args[1]) if len(args) > 1 else 30
