@@ -16,7 +16,7 @@
 #        AI_FOLDER_ID=b1g...   — ID каталога (если AI_MODEL без «gpt://»)
 #        AI_BASE_URL=https://ai.api.cloud.yandex.net/v1
 #
-#   Общие: LLM_TIMEOUT=60 — секунды на запрос модели.
+#   Общие: LLM_TIMEOUT=60 — секунды на запрос модели; LLM_MAX_TOKENS=800 — размер ответа.
 #   Проверка связи: python3 llm_brain.py --test
 #
 # Файл знаний: lessons/lessons.json рядом со скриптом (конспект наблюдателя Арсения).
@@ -38,6 +38,7 @@ API_KEY = os.environ.get("AI_API_KEY", "")
 RAW_MODEL = os.environ.get("AI_MODEL", "")
 FOLDER = os.environ.get("AI_FOLDER_ID", "")
 LLM_TIMEOUT = int(os.environ.get("LLM_TIMEOUT", "60"))
+LLM_MAX_TOKENS = int(os.environ.get("LLM_MAX_TOKENS", "800"))
 LESSONS_LIMIT = int(os.environ.get("LLM_LESSONS_LIMIT", "8"))
 
 if not AI_PROVIDER:
@@ -157,7 +158,7 @@ class LLMBrain(Brain):
             "messages": [{"role": "system", "content": SYSTEM_PROMPT},
                          {"role": "user", "content": prompt}],
             "temperature": 0.3,
-            "max_tokens": 300,
+            "max_tokens": LLM_MAX_TOKENS,
         }).encode("utf-8")
         headers = {"Content-Type": "application/json"}
         if API_KEY:  # локальной LM Studio ключ не нужен
@@ -172,7 +173,13 @@ class LLMBrain(Brain):
         )
         with urllib.request.urlopen(req, timeout=LLM_TIMEOUT) as resp:
             data = json.loads(resp.read().decode("utf-8"))
-        return data["choices"][0]["message"]["content"]
+        msg = data["choices"][0]["message"]
+        content = (msg.get("content") or "").strip()
+        if content:
+            return content
+        # LM Studio может отдать рассуждение отдельным полем, а content — пустым:
+        # так бывает, если лимит токенов кончился во время «думания» (R1-модели).
+        return msg.get("reasoning_content") or msg.get("reasoning") or ""
 
     async def _ask(self, me, action, candidates):
         """Возвращает имя цели или None (модель недоступна/ответила вне списка)."""
@@ -191,6 +198,9 @@ class LLMBrain(Brain):
             reply = await loop.run_in_executor(None, self._ask_sync, prompt)
         except Exception as e:
             self._log(action, "—", f"LLM недоступна: {e}")
+            return None
+        if not (reply or "").strip():
+            self._log(action, "—", "пустой ответ — вероятно, рассуждение съело лимит токенов; подними LLM_MAX_TOKENS")
             return None
         # У рассуждающих моделей (DeepSeek-R1 и т.п.) ответ идёт после закрывающего
         # think-тега; сначала отбрасываем рассуждение, потом ищем JSON.
