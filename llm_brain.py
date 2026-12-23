@@ -251,8 +251,8 @@ class LLMBrain(Brain):
         if not (reply or "").strip():
             self._log(action, "—", "пустой ответ — вероятно, рассуждение съело лимит токенов; подними LLM_MAX_TOKENS")
             return None
-        # У рассуждающих моделей (DeepSeek-R1 и т.п.) ответ идёт после тега
-        # 乒乓… — сначала отбрасываем рассуждение, потом ищем JSON.
+        # У рассуждающих моделей (DeepSeek-R1 и т.п.) ответ идёт после закрывающего
+        # think-тега: сначала отбрасываем рассуждение, потом ищем JSON.
         clean = re.sub(r"<think.*?</think.*?>", "", reply, flags=re.S)
         m = re.search(r"\{.*\}", clean, re.S) or re.search(r"\{.*\}", reply, re.S)
         if not m:
